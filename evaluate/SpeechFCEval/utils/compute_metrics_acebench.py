@@ -58,7 +58,7 @@ def sum_key_list(data):
 def find_description(func_descriptions, name):
     if type(func_descriptions) == list:
         for func_description in func_descriptions:
-            if func_description["name"] in name:
+            if func_description["name"] == name:
                 return func_description
         return None
     else:
@@ -503,7 +503,6 @@ def normal_checker(
         result_list.append(result)
         return result
 
-    func_name_list = list(possible_answers.keys())
     possible_answers_list = []
 
     for key, value in possible_answers.items():
@@ -550,30 +549,40 @@ def normal_checker(
             }
             return result
 
-    for i in range(len(possible_answers_list)):
-        func_description = find_description(func_descriptions, func_name_list[i])
-        for j in range(len(model_output)):
-            if list(model_output[j].keys())[0] == list(possible_answers_list[i].keys())[0]:
-                result = simple_function_checker(
-                    func_description,
-                    model_output[j],
-                    possible_answers_list[i],
-                    question,
-                    test_category
-                )
-                if result["valid"]:
-                    break
-            else:
-                result = {
-                    "valid": False,
-                    "error": ["wrong_function"],
-                    "error_type": "simple_function_checker:unclear",
-                }
+    # A prediction may satisfy several references (e.g. "New York" matches
+    # both "York" and "New York"), but it can only be used once.
+    candidates = []
+    matched = {}
 
-        if not result["valid"]:
+    def assign(index, seen):
+        for j in candidates[index]:
+            if j in seen:
+                continue
+            seen.add(j)
+            if j not in matched or assign(matched[j], seen):
+                matched[j] = index
+                return True
+        return False
+
+    for i, answer in enumerate(possible_answers_list):
+        name = next(iter(answer))
+        description = find_description(func_descriptions, name)
+        if description is None:
+            return {"valid": False, "error": [f"Missing description for {name}"], "error_type": "function_mismatch"}
+        matches = []
+        for j, call in enumerate(model_output):
+            if name not in call:
+                continue
+            result = simple_function_checker(description, call, answer, question, test_category)
+            if result["valid"]:
+                matches.append(j)
+        if not matches:
             return result
+        candidates.append(matches)
+        if not assign(i, set()):
+            return {"valid": False, "error": [f"No distinct prediction for {name}"], "error_type": "function_mismatch"}
 
-    return result
+    return {"valid": True, "error": []}
 
 
 def parse_fun_audio_chat_function_v1(text):
