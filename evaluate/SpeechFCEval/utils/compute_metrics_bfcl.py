@@ -553,19 +553,17 @@ def parallel_function_checker_no_order(
             "error_type": "parallel_function_checker_no_order:wrong_count",
         }
 
-    matched_indices = []
+    matched_indices = {}
 
-    # We go throught the possible answers one by one, and eliminate the model output that matches the possible answer
-    # It must be this way because we need ground truth to fetch the correct function description
-    for i in range(len(possible_answers)):
+    def assign(i, visited, errors=None):
         # possible_answers[i] is a dictionary with only one key
         func_name_expected = list(possible_answers[i].keys())[0]
         func_description = find_description(func_descriptions, func_name_expected)
 
-        all_errors = []
-
-        for index in range(len(model_output)):
-            if index in matched_indices:
+        # Prefer unused calls. Overlapping alternatives may require moving an
+        # earlier answer to a different call so that both answers can match.
+        for index in sorted(range(len(model_output)), key=lambda j: j in matched_indices):
+            if index in visited:
                 continue
 
             result = simple_function_checker(
@@ -577,10 +575,12 @@ def parallel_function_checker_no_order(
             )
 
             if result["valid"]:
-                matched_indices.append(index)
-                break
-            else:
-                all_errors.append(
+                visited.add(index)
+                if index not in matched_indices or assign(matched_indices[index], visited):
+                    matched_indices[index] = i
+                    return True
+            elif errors is not None and index not in matched_indices:
+                errors.append(
                     {
                         f"Model Result Index {index}": {
                             "sub_error": result["error"],
@@ -591,7 +591,11 @@ def parallel_function_checker_no_order(
                     }
                 )
 
-        if not result["valid"]:
+        return False
+
+    for i in range(len(possible_answers)):
+        all_errors = []
+        if not assign(i, set(), all_errors):
             considered_indices = [
                 i for i in range(len(model_output)) if i not in matched_indices
             ]
