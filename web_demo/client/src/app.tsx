@@ -4,8 +4,6 @@ import {
   RouterProvider,
 } from "react-router-dom";
 import "./index.css";
-// @ts-expect-error - Worker is not recognized by the TS compiler
-import { DecoderWorker } from "./decoder/decoderWorker";
 import { Queue } from "./pages/Queue/Queue";
 
 const router = createBrowserRouter([

@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- Run with the Vite dev server at /tests/audio-session.html. No microphone or backend needed. -->
+<title>Server audio lifecycle</title>
+<link rel="icon" href="data:,">
+<pre id="result">Running…</pre>
+<script type="module">
+  import { act, createElement } from "react";
+  import { createRoot } from "react-dom/client";
+  import { MediaContext } from "../src/pages/Conversation/MediaContext";
+  import { SocketContext } from "../src/pages/Conversation/SocketContext";
+  import { useSocket } from "../src/pages/Conversation/hooks/useSocket";
+
+  window.IS_REACT_ACT_ENVIRONMENT = true;
+  const workers = [];
+  window.Worker = class {
+    constructor() { workers.push(this); }
+    postMessage({ command }) { this.command = command; }
+    terminate() { this.terminated = true; }
+    reply() { this.onmessage?.({ data: [new Float32Array(960)] }); }
+  };
+  window.WebSocket = class extends EventTarget {
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = WebSocket.OPEN;
+    close() { this.readyState = WebSocket.CLOSED; }
+    message(type) {
+      this.dispatchEvent(new MessageEvent("message", { data: Uint8Array.of(type).buffer }));
+    }
+  };
+  const { useServerAudio } = await import("../src/pages/Conversation/hooks/useServerAudio");
+  const messages = [];
+  const media = {
+    audioContext: { current: { sampleRate: 24000, createAnalyser() {} } },
+    worklet: { current: { connect() {}, port: { postMessage: msg => messages.push(msg.type) } } },
+    micDuration: { current: 0 },
+    actualAudioPlayed: { current: 0 },
+    startRecording() {},
+    stopRecording() {},
+  };
+  let session;
+  function Audio() {
+    useServerAudio({});
+    return null;
+  }
+  function App() {
+    session = useSocket({ uri: "ws://test" });
+    return createElement(SocketContext.Provider, { value: session }, createElement(Audio));
+  }
+
+  const result = document.querySelector("#result");
+  function check(condition, message) {
+    if (!condition) {
+      result.textContent = "FAIL: " + message;
+      throw new Error(message);
+    }
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(createElement(MediaContext.Provider, { value: media }, createElement(App))));
+  act(() => session.start());
+  const first = session.socket;
+  const decoder = workers[0];
+  act(() => first.message(0)); // handshake
+  first.message(1);
+  check(decoder.command === "decode", "audio reaches the decoder");
+  decoder.reply();
+  check(messages.at(-1) === "audio", "decoded audio reaches the worklet");
+
+  act(() => session.stop());
+  check(messages.at(-1) === "reset" && decoder.terminated, "stop clears playback and decoder");
+  act(() => session.start());
+  const second = session.socket;
+  act(() => second.message(0));
+  const count = messages.length;
+  decoder.reply();
+  act(() => { first.dispatchEvent(new Event("close")); });
+  check(messages.length === count && session.isConnected, "late events cannot affect the new session");
+  const next = workers[1];
+  check(next?.command === "init", "reconnect initializes a fresh decoder");
+  second.message(1);
+  next.reply();
+  check(next.command === "decode" && messages.at(-1) === "audio", "new audio still plays");
+
+  second.close();
+  act(() => { second.dispatchEvent(new Event("close")); });
+  check(!session.socket && next.terminated && messages.at(-1) === "reset", "remote close clears playback");
+
+  act(() => session.start());
+  const last = workers[2];
+  last.reply();
+  act(() => root.unmount());
+  check(last.terminated && messages.at(-1) === "reset", "unmount clears playback");
+  result.textContent = "PASS";
+</script>
