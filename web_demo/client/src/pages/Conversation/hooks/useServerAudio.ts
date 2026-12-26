@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSocketContext } from "../SocketContext";
 import { decodeMessage } from "../../../protocol/encoder";
 import { useMediaContext } from "../MediaContext";
-import { DecoderWorker } from "../../../decoder/decoderWorker";
+import { createDecoderWorker } from "../../../decoder/decoderWorker";
 
 export type AudioStats = {
   playedAudioDuration: number;
@@ -31,11 +31,9 @@ export const useServerAudio = ({setGetAudioStats}: useServerAudioArgs) => {
     useMediaContext();
   const analyser = useRef(audioContext.current.createAnalyser());
   worklet.current.connect(analyser.current);
-  const startTime = useRef<number | null>(null);
-  const decoderWorker = useRef(DecoderWorker);
+  const decoderWorker = useRef<Worker | null>(null);
   const [hasCriticalDelay, setHasCriticalDelay] = useState(false);
   const totalAudioMessages = useRef(0);
-  const receivedDuration = useRef(0);
   const workletStats = useRef<WorkletStats>({
     totalAudioPlayed: 0,
     actualAudioPlayed: 0,
@@ -43,22 +41,13 @@ export const useServerAudio = ({setGetAudioStats}: useServerAudioArgs) => {
     minDelay: 0,
     maxDelay: 0,});
 
-  const onDecode = useCallback(
-    async (data: Float32Array) => {
-      receivedDuration.current += data.length / audioContext.current.sampleRate;
-      worklet.current.port.postMessage({frame: data, type: "audio", micDuration: micDuration.current});
-    },
-    [],
-  );
-
   const onWorkletMessage = useCallback(
     (event: MessageEvent<WorkletStats>) => {
       workletStats.current = event.data;
       actualAudioPlayed.current = workletStats.current.actualAudioPlayed;
     },
-    [],
+    [actualAudioPlayed],
   );
-  worklet.current.port.onmessage = onWorkletMessage;
 
   const getAudioStats = useCallback(() => {
     return {
@@ -71,22 +60,12 @@ export const useServerAudio = ({setGetAudioStats}: useServerAudioArgs) => {
     };
   }, []);
 
-  const onWorkerMessage = useCallback(
-    (e: MessageEvent<any>) => {
-      if (!e.data) {
-        return;
-      }
-      onDecode(e.data[0]);
-    },
-    [onDecode],
-  );
-
   let midx = 0;
   const decodeAudio = useCallback((data: Uint8Array) => {
     if (midx < 5) {
       console.log(Date.now() % 1000, "Got NETWORK message", micDuration.current - workletStats.current.actualAudioPlayed, midx++);
     }
-    decoderWorker.current.postMessage(
+    decoderWorker.current?.postMessage(
       {
         command: "decode",
         pages: data,
@@ -113,18 +92,33 @@ export const useServerAudio = ({setGetAudioStats}: useServerAudioArgs) => {
     if (!currentSocket) {
       return;
     }
-    worklet.current.port.postMessage({type: "reset"});
-    console.log(Date.now() % 1000, "Should start in a bit");
+    const { port } = worklet.current;
+    const worker = createDecoderWorker(audioContext.current.sampleRate);
+    decoderWorker.current = worker;
+    worker.onmessage = ({ data }: MessageEvent<Float32Array[] | null>) => {
+      if (data && currentSocket.readyState === WebSocket.OPEN) {
+        port.postMessage({ type: "audio", frame: data[0], micDuration: micDuration.current });
+      }
+    };
+    port.onmessage = onWorkletMessage;
+    port.postMessage({ type: "reset" });
     startRecording();
     currentSocket.addEventListener("message", onSocketMessage);
     totalAudioMessages.current = 0;
     return () => {
-      console.log("Stop recording called in unknown function.")
-      stopRecording();
-      startTime.current = null;
       currentSocket.removeEventListener("message", onSocketMessage);
+      decoderWorker.current = null;
+      worker.onmessage = null;
+      worker.terminate();
+      // The worklet stays connected to the speakers between conversations.
+      port.onmessage = null;
+      port.postMessage({ type: "reset" });
+      stopRecording();
     };
-  }, [socket]);
+  }, [
+    socket, worklet, audioContext, micDuration,
+    onWorkletMessage, onSocketMessage, startRecording, stopRecording,
+  ]);
 
   useEffect(() => {
     if (setGetAudioStats) {
@@ -132,24 +126,6 @@ export const useServerAudio = ({setGetAudioStats}: useServerAudioArgs) => {
       setGetAudioStats(getAudioStats);
     }
   }, [setGetAudioStats, getAudioStats]);
-
-  useEffect(() => {
-    decoderWorker.current.onmessage = onWorkerMessage;
-    // 960 = 24000 / 12.5 / 2
-    // The /2 is a bit optional, but won't hurt for recording the mic, and for the
-    // the decoding it might help getting some decoded audio out asap.
-    decoderWorker.current.postMessage({
-      command: "init",
-      bufferLength: 960 * audioContext.current.sampleRate / 24000,
-      decoderSampleRate: 24000,
-      outputBufferSampleRate: audioContext.current.sampleRate,
-      resampleQuality: 0,
-    });
-
-    return () => {
-      console.log("Terminating worker");
-    };
-  }, [onWorkerMessage]);
 
   return {
     decodeAudio,
