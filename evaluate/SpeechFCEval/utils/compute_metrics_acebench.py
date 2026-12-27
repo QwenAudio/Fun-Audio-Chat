@@ -581,12 +581,14 @@ def parse_fun_audio_chat_function_v1(text):
     tool_match_list = re.findall(r'<tool_call>\s*(\{.*?\})\s*</tool_call>', text, re.DOTALL)
     for tool_match in tool_match_list:
         tool_json = tool_match.strip()
-        tool_json = tool_json.replace("\\n", " ")
         try:
             tool_item = json.loads(tool_json)
-        except Exception as e:
-            # print(f"tool_json={repr(tool_json)}")
-            continue
+        except json.JSONDecodeError:
+            # Some predictions contain literal \n between fields instead of whitespace.
+            try:
+                tool_item = json.loads(tool_json.replace("\\n", " "))
+            except json.JSONDecodeError:
+                continue
         tool_items.append(tool_item)
     tool_items = [{i["name"]: i["arguments"]} for i in tool_items]
 
