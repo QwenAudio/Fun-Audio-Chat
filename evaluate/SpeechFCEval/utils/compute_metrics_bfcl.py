@@ -883,10 +883,10 @@ def output_record_table_v1(record_list, table_file):
 
         worksheet.write(raw_idx, col_index, index)
         worksheet.write(raw_idx, col_key, dataset_key, wrap_format)
-        worksheet.write(raw_idx, col_utterance, utterance, wrap_format)
+        worksheet.write_string(raw_idx, col_utterance, utterance, wrap_format)
         worksheet.write(raw_idx, col_ground, ground_truth_result, wrap_format)
         worksheet.write(raw_idx, col_predict, model_predict_result, wrap_format)
-        worksheet.write(raw_idx, col_predict_raw, model_predict_raw, wrap_format)
+        worksheet.write_string(raw_idx, col_predict_raw, model_predict_raw, wrap_format)
         worksheet.write(raw_idx, col_valid_flag, valid_flag)
         worksheet.write(raw_idx, col_error_type, error_type, wrap_format)
         worksheet.write(raw_idx, col_error_reason, error_reasons, wrap_format)
